@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// AI Skills Supply-Chain Emergency Security Scanner (LeaderboardCoup / skills.sh IOC Guard v1.0.4)
+// AI Skills Supply-Chain Emergency Security Scanner (LeaderboardCoup / skills.sh IOC Guard v1.0.5)
 // - 100% Standalone, Zero external npm dependencies, Zero network calls, Read-only, Secret-free.
 // - Cross-platform: Windows, WSL (auto-scans /mnt/c/Users/* skills + ICM/Temp), macOS, Linux.
 // - Resolves symlinks/junctions safely (npx skills standard install), checks node_modules & .pnpm in O(1)/direct,
@@ -225,14 +225,19 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
   for (const root of [...new Set(skillRoots)]) {
     if (!root || !fs.existsSync(root)) continue;
     const walk = (dir, depth, insideSkillsDir) => {
-      if (depth > 6) return;
+      if (depth > 8) {
+        readErrors.push(`${dir}: MAX_DEPTH_TRUNCATED`);
+        return;
+      }
       let realDir;
-      try { realDir = fs.realpathSync(dir).toLowerCase(); } catch (err) {
+      try { realDir = fs.realpathSync(dir); } catch (err) {
         readErrors.push(`${dir}: ${err?.code || 'REALPATH_ERR'}`);
         return;
       }
-      if (visitedRealDirs.has(realDir)) return;
-      visitedRealDirs.add(realDir);
+      // Preserve case sensitivity on Linux/macOS; case-insensitive only on Windows
+      const realKey = process.platform === 'win32' ? realDir.toLowerCase() : realDir;
+      if (visitedRealDirs.has(realKey)) return;
+      visitedRealDirs.add(realKey);
 
       let ents;
       try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) {
@@ -244,10 +249,16 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
         const full = path.join(dir, e.name);
         let isDir = e.isDirectory();
         let isFile = e.isFile();
-        // Resolve symlinks/junctions (npx skills standard install creates symlinks!)
+        // Resolve symlinks/junctions safely while refusing to read out-of-scope secret files
         if (e.isSymbolicLink()) {
           try {
-            const st = fs.statSync(full);
+            const realTarget = fs.realpathSync(full);
+            const targetBase = path.basename(realTarget);
+            if (/^\.env|\.(?:pem|key|p12|pfx|dpapi)$|credentials|id_rsa|id_ed25519|shadow|passwd/i.test(targetBase)) {
+              readErrors.push(`${full}: SYMLINK_SECRET_TARGET_BLOCKED`);
+              continue;
+            }
+            const st = fs.statSync(realTarget);
             isDir = st.isDirectory();
             isFile = st.isFile();
           } catch (err) {
@@ -360,7 +371,7 @@ export function runFullScan({ cwd = process.cwd(), extraRoots = [], allowKitName
 
   return {
     schemaVersion: 2,
-    version: '1.0.4',
+    version: '1.0.5',
     scannedAt: new Date().toISOString(),
     platform: process.platform,
     scannedSkillFiles: skills.scannedSkillFiles,
