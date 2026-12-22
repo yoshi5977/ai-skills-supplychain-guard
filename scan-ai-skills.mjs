@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// AI Skills Supply-Chain Emergency Security Scanner (LeaderboardCoup / skills.sh IOC Guard v1.0.1)
+// AI Skills Supply-Chain Emergency Security Scanner (LeaderboardCoup / skills.sh IOC Guard v1.0.3)
 // - 100% Standalone, Zero external npm dependencies, Zero network calls, Read-only, Secret-free.
 // - Cross-platform: Windows, WSL (auto-scans /mnt/c/Users/* skills + ICM/Temp), macOS, Linux.
 // - Resolves symlinks/junctions safely (npx skills standard install), checks node_modules & .pnpm in O(1)/direct,
@@ -227,7 +227,10 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
     const walk = (dir, depth, insideSkillsDir) => {
       if (depth > 6) return;
       let realDir;
-      try { realDir = fs.realpathSync(dir).toLowerCase(); } catch { return; }
+      try { realDir = fs.realpathSync(dir).toLowerCase(); } catch (err) {
+        readErrors.push(`${dir}: ${err?.code || 'REALPATH_ERR'}`);
+        return;
+      }
       if (visitedRealDirs.has(realDir)) return;
       visitedRealDirs.add(realDir);
 
@@ -247,7 +250,8 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
             const st = fs.statSync(full);
             isDir = st.isDirectory();
             isFile = st.isFile();
-          } catch {
+          } catch (err) {
+            readErrors.push(`${full}: ${err?.code || 'SYMLINK_STAT_ERR'}`);
             continue;
           }
         }
@@ -356,7 +360,7 @@ export function runFullScan({ cwd = process.cwd(), extraRoots = [], allowKitName
 
   return {
     schemaVersion: 2,
-    version: '1.0.2',
+    version: '1.0.3',
     scannedAt: new Date().toISOString(),
     platform: process.platform,
     scannedSkillFiles: skills.scannedSkillFiles,
