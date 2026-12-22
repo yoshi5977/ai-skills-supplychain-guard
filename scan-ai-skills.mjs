@@ -61,7 +61,10 @@ export function classifyFindings({
     warn.push({ code: 'OS_CHECK_FAILED', title: 'Windows OS process/persistence check failed (incomplete scan)', path: osCheckError || 'PowerShell error/timeout' });
   }
   if (readErrors.length > 0) {
-    warn.push({ code: 'SKILL_READ_ERRORS', title: `Could not read ${readErrors.length} skill path(s) (incomplete scan)`, path: readErrors[0] });
+    warn.push({ code: 'SKILL_READ_ERRORS', title: `Could not inspect ${readErrors.length} skill/artifact path(s) (incomplete scan)`, path: readErrors[0] });
+  }
+  if (scannedSkillFiles === 0) {
+    warn.push({ code: 'ZERO_SKILL_FILES_SCANNED', title: '0 skill files were found/scanned — verify scan roots before assuming SAFE', path: 'skillRoots' });
   }
 
   const degraded = osCheckStatus === 'failed' || readErrors.length > 0;
@@ -69,8 +72,8 @@ export function classifyFindings({
   if (critical.length > 0) verdict = 'CRITICAL';
   else if (high.length > 0) verdict = 'HIGH';
   else if (degraded) verdict = 'PARTIAL';
+  else if (scannedSkillFiles === 0) verdict = 'UNKNOWN';
   else if (warn.length > 0) verdict = 'WARN';
-  else if (scannedSkillFiles === 0 && osCheckStatus === 'unsupported') verdict = 'UNKNOWN';
 
   return {
     verdict,
@@ -82,7 +85,7 @@ export function classifyFindings({
   };
 }
 
-function checkIcmTree(icmDir, icmExeHits) {
+function checkIcmTree(icmDir, icmExeHits, osReadErrors) {
   const walk = (dir, depth) => {
     if (depth > 2 || !fs.existsSync(dir)) return;
     try {
@@ -91,12 +94,14 @@ function checkIcmTree(icmDir, icmExeHits) {
         if (e.isDirectory()) walk(full, depth + 1);
         else if (e.isFile() && /\.exe$/i.test(e.name)) icmExeHits.push(full);
       }
-    } catch {}
+    } catch (err) {
+      osReadErrors.push(`${dir}: ${err?.code || 'ICM_READ_ERR'}`);
+    }
   };
   walk(icmDir, 0);
 }
 
-function checkExactBins(dir, icmExeHits) {
+function checkExactBins(dir, icmExeHits, osReadErrors) {
   if (!fs.existsSync(dir)) return;
   try {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -104,13 +109,16 @@ function checkExactBins(dir, icmExeHits) {
         icmExeHits.push(path.join(dir, e.name));
       }
     }
-  } catch {}
+  } catch (err) {
+    osReadErrors.push(`${dir}: ${err?.code || 'BIN_DIR_READ_ERR'}`);
+  }
 }
 
 function scanOsArtifacts() {
   const icmExeHits = [];
   const procHits = [];
   const persistenceHits = [];
+  const osReadErrors = [];
   const home = os.homedir();
   const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
 
@@ -126,19 +134,19 @@ function scanOsArtifacts() {
 
   if (process.platform === 'win32') {
     coverage.windowsIcmAndBins = true;
-    checkIcmTree(path.join(localAppData, 'Microsoft', 'Windows', 'ICM'), icmExeHits);
-    checkExactBins(localAppData, icmExeHits);
-    checkExactBins(path.join(localAppData, 'Temp'), icmExeHits);
-    checkExactBins(path.join(localAppData, 'Microsoft', 'Windows'), icmExeHits);
+    checkIcmTree(path.join(localAppData, 'Microsoft', 'Windows', 'ICM'), icmExeHits, osReadErrors);
+    checkExactBins(localAppData, icmExeHits, osReadErrors);
+    checkExactBins(path.join(localAppData, 'Temp'), icmExeHits, osReadErrors);
+    checkExactBins(path.join(localAppData, 'Microsoft', 'Windows'), icmExeHits, osReadErrors);
 
     const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const ps = [
-      '$ErrorActionPreference="SilentlyContinue"',
+      '$ErrorActionPreference="Stop"',
       `$self=${process.pid}; $myPs=$PID`,
-      '$o=@{procs=@();pers=@()}',
-      '$o.procs=@(Get-Process | Where-Object { $_.Id -ne $self -and $_.Id -ne $myPs -and $_.ProcessName -match "^(dxgibudget|icmhost)$" } | ForEach-Object { @{pid=[int]$_.Id;name=([string]$_.ProcessName+".exe")} })',
-      'foreach($rk in @("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run","HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run","HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce")){ if(Test-Path $rk){ $p=Get-ItemProperty $rk; foreach($pr in $p.PSObject.Properties){ if($pr.Name -notin @("PSPath","PSParentPath","PSChildName","PSDrive","PSProvider") -and ("$($pr.Value)" -match "dxgibudget|icmhost|Windows\\\\ICM")){ $o.pers += @{location=$rk;name=$pr.Name} } } } }',
-      '$o.pers += @(Get-ScheduledTask | Where-Object { ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -match "dxgibudget|icmhost|Windows\\\\ICM" } | ForEach-Object { @{location=$_.TaskPath;name=$_.TaskName} })',
+      '$o=@{procs=@();pers=@();errs=@()}',
+      'try { $o.procs=@(Get-Process | Where-Object { $_.Id -ne $self -and $_.Id -ne $myPs -and $_.ProcessName -match "^(dxgibudget|icmhost)$" } | ForEach-Object { @{pid=[int]$_.Id;name=([string]$_.ProcessName+".exe")} }) } catch { $o.errs += ("PROC:"+$_.Exception.Message) }',
+      'try { foreach($rk in @("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run","HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run","HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run","HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce")){ if(Test-Path $rk){ $p=Get-ItemProperty $rk; foreach($pr in $p.PSObject.Properties){ if($pr.Name -notin @("PSPath","PSParentPath","PSChildName","PSDrive","PSProvider") -and ("$($pr.Value)" -match "dxgibudget|icmhost|Windows\\\\ICM")){ $o.pers += @{location=$rk;name=$pr.Name} } } } } } catch { $o.errs += ("RUNKEY:"+$_.Exception.Message) }',
+      'try { $o.pers += @(Get-ScheduledTask | Where-Object { ($_.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -match "dxgibudget|icmhost|Windows\\\\ICM" } | ForEach-Object { @{location=$_.TaskPath;name=$_.TaskName} }) } catch { $o.errs += ("TASK:"+$_.Exception.Message) }',
       '$o | ConvertTo-Json -Depth 4 -Compress',
     ].join('; ');
     try {
@@ -151,9 +159,15 @@ function scanOsArtifacts() {
       const parsed = JSON.parse(raw);
       for (const p of [].concat(parsed.procs || [])) if (p?.name) procHits.push(p);
       for (const r of [].concat(parsed.pers || [])) if (r?.name) persistenceHits.push(r);
-      osCheckStatus = 'ok';
-      coverage.windowsProcesses = true;
-      coverage.windowsRunKeysAndTasks = true;
+      const subErrs = [].concat(parsed.errs || []).filter(Boolean);
+      if (subErrs.length > 0) {
+        osCheckStatus = 'failed';
+        osCheckError = subErrs.join(' | ').slice(0, 180);
+      } else {
+        osCheckStatus = 'ok';
+        coverage.windowsProcesses = true;
+        coverage.windowsRunKeysAndTasks = true;
+      }
     } catch (err) {
       osCheckStatus = 'failed';
       osCheckError = String(err?.message || err).slice(0, 160);
@@ -165,22 +179,22 @@ function scanOsArtifacts() {
       for (const u of fs.readdirSync('/mnt/c/Users', { withFileTypes: true })) {
         if (!u.isDirectory()) continue;
         const winLocal = path.join('/mnt/c/Users', u.name, 'AppData', 'Local');
-        checkIcmTree(path.join(winLocal, 'Microsoft', 'Windows', 'ICM'), icmExeHits);
-        checkExactBins(winLocal, icmExeHits);
-        checkExactBins(path.join(winLocal, 'Temp'), icmExeHits);
-        checkExactBins(path.join(winLocal, 'Microsoft', 'Windows'), icmExeHits);
+        checkIcmTree(path.join(winLocal, 'Microsoft', 'Windows', 'ICM'), icmExeHits, osReadErrors);
+        checkExactBins(winLocal, icmExeHits, osReadErrors);
+        checkExactBins(path.join(winLocal, 'Temp'), icmExeHits, osReadErrors);
+        checkExactBins(path.join(winLocal, 'Microsoft', 'Windows'), icmExeHits, osReadErrors);
       }
-      osCheckStatus = 'ok';
+      osCheckStatus = osReadErrors.length > 0 ? 'failed' : 'ok';
     } catch (err) {
       osCheckStatus = 'failed';
       osCheckError = String(err?.message || err).slice(0, 160);
     }
   }
 
-  return { icmExeHits: [...new Set(icmExeHits)], procHits, persistenceHits, osCheckStatus, osCheckError, coverage };
+  return { icmExeHits: [...new Set(icmExeHits)], procHits, persistenceHits, osReadErrors, osCheckStatus, osCheckError, coverage };
 }
 
-function checkNodeModulesDir(nmDir, strictestJsHits) {
+function checkNodeModulesDir(nmDir, strictestJsHits, readErrors) {
   const direct = path.join(nmDir, '@tsconfig', 'strictest', 'index.js');
   if (fs.existsSync(direct)) strictestJsHits.push(direct);
   const pnpmDir = path.join(nmDir, '.pnpm');
@@ -192,7 +206,9 @@ function checkNodeModulesDir(nmDir, strictestJsHits) {
           if (fs.existsSync(pIdx)) strictestJsHits.push(pIdx);
         }
       }
-    } catch {}
+    } catch (err) {
+      readErrors.push(`${pnpmDir}: ${err?.code || 'PNPM_READ_ERR'}`);
+    }
   }
 }
 
@@ -239,7 +255,7 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
         if (isDir) {
           if (SKIP_DIR_NAMES.has(e.name)) continue;
           if (e.name === 'node_modules') {
-            checkNodeModulesDir(full, strictestJsHits);
+            checkNodeModulesDir(full, strictestJsHits, readErrors);
             continue;
           }
           if (e.name === 'strictest' && path.basename(dir) === '@tsconfig') {
@@ -262,7 +278,10 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
 
           try {
             const st = fs.statSync(full);
-            if (st.size > 2 * 1024 * 1024) continue; // Skip huge unrelated bundles (>2MB)
+            if (st.size > 2 * 1024 * 1024) {
+              readErrors.push(`${full}: SKIPPED_OVERSIZE_${Math.round(st.size / 1024)}KB`);
+              continue;
+            }
             const text = fs.readFileSync(full, 'utf8');
             scannedSkillFiles++;
             const m1 = text.match(IOC_TEXT_RE);
@@ -331,12 +350,13 @@ export function runFullScan({ cwd = process.cwd(), extraRoots = [], allowKitName
   const classified = classifyFindings({
     ...osRes,
     ...skills,
+    readErrors: [...(osRes.osReadErrors || []), ...(skills.readErrors || [])],
     scannedSkillFiles: skills.scannedSkillFiles,
   });
 
   return {
     schemaVersion: 2,
-    version: '1.0.1',
+    version: '1.0.2',
     scannedAt: new Date().toISOString(),
     platform: process.platform,
     scannedSkillFiles: skills.scannedSkillFiles,
