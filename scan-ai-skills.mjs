@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// AI Skills Supply-Chain Emergency Security Scanner (LeaderboardCoup / skills.sh IOC Guard v1.0.3)
+// AI Skills Supply-Chain Emergency Security Scanner (LeaderboardCoup / skills.sh IOC Guard v1.0.4)
 // - 100% Standalone, Zero external npm dependencies, Zero network calls, Read-only, Secret-free.
 // - Cross-platform: Windows, WSL (auto-scans /mnt/c/Users/* skills + ICM/Temp), macOS, Linux.
 // - Resolves symlinks/junctions safely (npx skills standard install), checks node_modules & .pnpm in O(1)/direct,
@@ -276,7 +276,7 @@ export function scanSkillRoots(skillRoots, { allowKitNames = [] } = {}) {
           const isManifestOrScript =
             insideSkillsDir &&
             (/^(?:package\.json|package-lock\.json|pnpm-lock\.yaml|\.mcp\.json)$/i.test(e.name) ||
-              /\.(?:m?js|cjs|ts|ps1|sh|cmd|bat|mdc)$/i.test(e.name));
+              /\.(?:m?js|cjs|ts|py|ps1|sh|cmd|bat|mdc)$/i.test(e.name));
 
           if (!isSkillDoc && !isManifestOrScript) continue;
 
@@ -360,7 +360,7 @@ export function runFullScan({ cwd = process.cwd(), extraRoots = [], allowKitName
 
   return {
     schemaVersion: 2,
-    version: '1.0.3',
+    version: '1.0.4',
     scannedAt: new Date().toISOString(),
     platform: process.platform,
     scannedSkillFiles: skills.scannedSkillFiles,
